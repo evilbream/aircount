@@ -63,7 +63,8 @@ type PresenceState string
 const (
 	PresenceUnspecified PresenceState = ""
 	PresenceOnline      PresenceState = "online"
-	PresenceOffline     PresenceState = "offline"
+	PresenceOffline     PresenceState = "offline" // left: signal fell to the edge of coverage before it dropped off
+	PresenceDormant     PresenceState = "dormant" // dropped off at its usual signal level: asleep at home
 )
 
 type DevicePresence struct {
@@ -88,4 +89,14 @@ type DeviceState struct {
 	PresenceDetected bool
 	MotionRooms      []string // sensor IDs that reported motion; source of PresenceDetected
 	Score            float64  // max RF score across MotionRooms
+}
+
+// PersonState is a resident's home/away verdict, aggregated over their devices.
+type PersonState struct {
+	PersonID   int
+	Name       string
+	ObservedAt time.Time // decision time
+	Home       bool
+	ChangedAt  time.Time // when they left (first weak poll) or came back
+	MAC        string    // device whose event decided it; "" = no event yet
 }

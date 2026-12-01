@@ -71,6 +71,12 @@ services:
       CLICKHOUSE_PORT: ${CLICKHOUSE_PORT:-9000}
       KAFKA_SCHEMA_REGISTRY_URL: ${KAFKA_SCHEMA_REGISTRY_URL:-http://localhost:8085}
       KAFKA_BROKERS: ${KAFKA_BROKERS:-localhost:9092}
+      POSTGRES_HOST: ${POSTGRES_HOST:-localhost}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
+      POSTGRES_DB: ${POSTGRES_DB:-maindb}
+      ALERT_MIN_AWAY: ${ALERT_MIN_AWAY:-5m}
 
 volumes:
   router-poller-tmp:

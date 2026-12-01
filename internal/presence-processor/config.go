@@ -30,12 +30,34 @@ func Load() (Config, error) {
 type AlertConfig struct {
 	Kafka      config.Kafka
 	ClickHouse config.ClickHouse
+	Postgres   config.Postgres
+	MinAway    time.Duration // ALERT_MIN_AWAY: shorter trips never turn a person "away"
 }
 
 func LoadAlert() (AlertConfig, error) {
 	cfg := AlertConfig{
 		Kafka:      config.LoadKafka("alert"),
 		ClickHouse: config.LoadClickHouse(),
+		Postgres:   config.LoadPostgres(),
+		MinAway:    system.EnvDefaultDuration("ALERT_MIN_AWAY", 5*time.Minute),
+	}
+
+	if err := cfg.Kafka.Validate(); err != nil {
+		return AlertConfig{}, err
+	}
+	if err := cfg.ClickHouse.Validate(); err != nil {
+		return AlertConfig{}, err
+	}
+
+	return cfg, nil
+}
+
+func LoadAlertWithKafkaGroup(kafkaGroup string) (AlertConfig, error) {
+	cfg := AlertConfig{
+		Kafka:      config.LoadKafka(kafkaGroup),
+		ClickHouse: config.LoadClickHouse(),
+		Postgres:   config.LoadPostgres(),
+		MinAway:    system.EnvDefaultDuration("ALERT_MIN_AWAY", 5*time.Minute),
 	}
 
 	if err := cfg.Kafka.Validate(); err != nil {

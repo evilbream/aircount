@@ -7,8 +7,10 @@ import (
 	"os/signal"
 	"poltergeist/internal/clickhouse"
 	"poltergeist/internal/kafka"
+	"poltergeist/internal/pg"
 	"poltergeist/internal/platform"
 	presenceprocessor "poltergeist/internal/presence-processor"
+	"poltergeist/internal/repository"
 	"poltergeist/internal/system"
 	"syscall"
 
@@ -72,13 +74,23 @@ func main() {
 	defer conn.Close()
 	log.Info().Msg("connected to ClickHouse")
 
+	pool, err := pg.Open(ctx, appCfg.Postgres.DSN)
+	if err != nil {
+		log.Fatal().Err(err).Msg("failed to connect to Postgres")
+	}
+	defer pool.Close()
+	log.Info().Msg("connected to Postgres")
+
 	writer := clickhouse.NewWriter(conn)
 	writer.SwitchDeviceState(true)
+	writer.SwitchPersonState(true)
 
 	alert := presenceprocessor.NewAlert(
 		kafka.NewConsumer(rfClient, enc),
 		kafka.NewConsumer(deviceClient, enc),
 		writer,
+		repository.NewPersonRepository(pool),
+		appCfg.MinAway,
 	)
 
 	g, ctx := errgroup.WithContext(ctx)

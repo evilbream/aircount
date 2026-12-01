@@ -20,11 +20,11 @@ message DevicePresence {
     string mac_address = 1;    // same as the record key, so the value is self-contained
     PresenceState presence_state = 2;
 
-    google.protobuf.Timestamp changed_at = 3;   // in this state since: online since / offline since
+    google.protobuf.Timestamp changed_at = 3;   // in this state since: online / left (first weak poll) / dormant (last seen)
     google.protobuf.Timestamp last_seen_at = 4; // last observation by the source
     google.protobuf.Timestamp observed_at = 5;  // when this record was produced
 
-    // Last known identity, kept as is on OFFLINE.
+    // Last known identity, kept as is on OFFLINE and DORMANT.
     string hostname = 6;
     string kind = 7;         // phone, pc, other... from the router UI
     string ip_address = 8;
@@ -35,5 +35,6 @@ message DevicePresence {
 enum PresenceState {
     PRESENCE_STATE_UNSPECIFIED = 0;
     PRESENCE_STATE_ONLINE = 1;
-    PRESENCE_STATE_OFFLINE = 2;
+    PRESENCE_STATE_OFFLINE = 2;  // left: signal fell to the edge of coverage before it dropped off
+    PRESENCE_STATE_DORMANT = 3;  // dropped off at its usual signal level: Wi-Fi asleep, still at home
 }

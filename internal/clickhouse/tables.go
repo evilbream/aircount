@@ -46,6 +46,13 @@ var deviceStateTable = table[domain.DeviceState]{
 	},
 }
 
+var personStateTable = table[domain.PersonState]{
+	query: "INSERT INTO maindb.person_state (person_id, name, observed_at, home, changed_at, mac)",
+	appendRow: func(b driver.Batch, s domain.PersonState) error {
+		return b.Append(uint32(s.PersonID), s.Name, s.ObservedAt, s.Home, s.ChangedAt, s.MAC)
+	},
+}
+
 type clientRow struct {
 	ObservedAt time.Time
 	domain.RouterClient

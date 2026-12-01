@@ -366,6 +366,8 @@ func presenceStateToProto(s domain.PresenceState) aircountv1.PresenceState {
 		return aircountv1.PresenceState_PRESENCE_STATE_ONLINE
 	case domain.PresenceOffline:
 		return aircountv1.PresenceState_PRESENCE_STATE_OFFLINE
+	case domain.PresenceDormant:
+		return aircountv1.PresenceState_PRESENCE_STATE_DORMANT
 	default:
 		return aircountv1.PresenceState_PRESENCE_STATE_UNSPECIFIED
 	}
@@ -377,6 +379,8 @@ func presenceStateFromProto(s aircountv1.PresenceState) domain.PresenceState {
 		return domain.PresenceOnline
 	case aircountv1.PresenceState_PRESENCE_STATE_OFFLINE:
 		return domain.PresenceOffline
+	case aircountv1.PresenceState_PRESENCE_STATE_DORMANT:
+		return domain.PresenceDormant
 	default:
 		return domain.PresenceUnspecified
 	}

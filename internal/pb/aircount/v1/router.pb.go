@@ -188,7 +188,7 @@ type RouterClient struct {
 	Band                Band                   `protobuf:"varint,6,opt,name=band,proto3,enum=aircount.v1.Band" json:"band,omitempty"`
 	SignalDbm           int32                  `protobuf:"zigzag32,7,opt,name=signal_dbm,json=signalDbm,proto3" json:"signal_dbm,omitempty"`                            // RSSI at the router; 0 for wired
 	ConnectedAt         *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=connected_at,json=connectedAt,proto3" json:"connected_at,omitempty"`                         // observed_at - onlineTime
-	TrafficBytes        uint64                 `protobuf:"varint,9,opt,name=traffic_bytes,json=trafficBytes,proto3" json:"traffic_bytes,omitempty"`                     // total since connected
+	TrafficBytes        uint64                 `protobuf:"varint,9,opt,name=traffic_bytes,json=trafficBytes,proto3" json:"traffic_bytes,omitempty"`                     // cumulative per MAC since router boot, survives reconnects
 	UploadBytesPerSec   uint64                 `protobuf:"varint,10,opt,name=upload_bytes_per_sec,json=uploadBytesPerSec,proto3" json:"upload_bytes_per_sec,omitempty"` // current speed
 	DownloadBytesPerSec uint64                 `protobuf:"varint,11,opt,name=download_bytes_per_sec,json=downloadBytesPerSec,proto3" json:"download_bytes_per_sec,omitempty"`
 	TxMbps              float64                `protobuf:"fixed64,12,opt,name=tx_mbps,json=txMbps,proto3" json:"tx_mbps,omitempty"` // Wi-Fi PHY link rate router->client; 0 for wired

@@ -28,7 +28,8 @@ type PresenceState int32
 const (
 	PresenceState_PRESENCE_STATE_UNSPECIFIED PresenceState = 0
 	PresenceState_PRESENCE_STATE_ONLINE      PresenceState = 1
-	PresenceState_PRESENCE_STATE_OFFLINE     PresenceState = 2
+	PresenceState_PRESENCE_STATE_OFFLINE     PresenceState = 2 // left: signal fell to the edge of coverage before it dropped off
+	PresenceState_PRESENCE_STATE_DORMANT     PresenceState = 3 // dropped off at its usual signal level: Wi-Fi asleep, still at home
 )
 
 // Enum value maps for PresenceState.
@@ -37,11 +38,13 @@ var (
 		0: "PRESENCE_STATE_UNSPECIFIED",
 		1: "PRESENCE_STATE_ONLINE",
 		2: "PRESENCE_STATE_OFFLINE",
+		3: "PRESENCE_STATE_DORMANT",
 	}
 	PresenceState_value = map[string]int32{
 		"PRESENCE_STATE_UNSPECIFIED": 0,
 		"PRESENCE_STATE_ONLINE":      1,
 		"PRESENCE_STATE_OFFLINE":     2,
+		"PRESENCE_STATE_DORMANT":     3,
 	}
 )
 
@@ -160,10 +163,10 @@ type DevicePresence struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	MacAddress    string                 `protobuf:"bytes,1,opt,name=mac_address,json=macAddress,proto3" json:"mac_address,omitempty"` // same as the record key, so the value is self-contained
 	PresenceState PresenceState          `protobuf:"varint,2,opt,name=presence_state,json=presenceState,proto3,enum=aircount.v1.PresenceState" json:"presence_state,omitempty"`
-	ChangedAt     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=changed_at,json=changedAt,proto3" json:"changed_at,omitempty"`      // in this state since: online since / offline since
+	ChangedAt     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=changed_at,json=changedAt,proto3" json:"changed_at,omitempty"`      // in this state since: online / left (first weak poll) / dormant (last seen)
 	LastSeenAt    *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=last_seen_at,json=lastSeenAt,proto3" json:"last_seen_at,omitempty"` // last observation by the source
 	ObservedAt    *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`   // when this record was produced
-	// Last known identity, kept as is on OFFLINE.
+	// Last known identity, kept as is on OFFLINE and DORMANT.
 	Hostname      string `protobuf:"bytes,6,opt,name=hostname,proto3" json:"hostname,omitempty"`
 	Kind          string `protobuf:"bytes,7,opt,name=kind,proto3" json:"kind,omitempty"` // phone, pc, other... from the router UI
 	IpAddress     string `protobuf:"bytes,8,opt,name=ip_address,json=ipAddress,proto3" json:"ip_address,omitempty"`
@@ -303,11 +306,12 @@ const file_aircount_v1_presence_proto_rawDesc = "" +
 	"ip_address\x18\b \x01(\tR\tipAddress\x12\x19\n" +
 	"\bis_guest\x18\t \x01(\bR\aisGuest\x12\"\n" +
 	"\ris_random_mac\x18\n" +
-	" \x01(\bR\visRandomMac*f\n" +
+	" \x01(\bR\visRandomMac*\x82\x01\n" +
 	"\rPresenceState\x12\x1e\n" +
 	"\x1aPRESENCE_STATE_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15PRESENCE_STATE_ONLINE\x10\x01\x12\x1a\n" +
-	"\x16PRESENCE_STATE_OFFLINE\x10\x02B0Z.poltergeist/internal/pb/aircount/v1;aircountv1b\x06proto3"
+	"\x16PRESENCE_STATE_OFFLINE\x10\x02\x12\x1a\n" +
+	"\x16PRESENCE_STATE_DORMANT\x10\x03B0Z.poltergeist/internal/pb/aircount/v1;aircountv1b\x06proto3"
 
 var (
 	file_aircount_v1_presence_proto_rawDescOnce sync.Once

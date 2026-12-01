@@ -26,6 +26,12 @@ type Residents interface {
 
 type ClickhousePublisher interface {
 	PublishDeviceState(ctx context.Context, hs domain.DeviceState) error
+	PublishPersonState(ctx context.Context, ps domain.PersonState) error
+}
+
+type PersonStorage interface {
+	LoadDevices(ctx context.Context) ([]domain.PersonDevices, error)
+	LoadPersons(ctx context.Context) ([]domain.Person, error)
 }
 
 const (
@@ -43,21 +49,31 @@ type Alert struct {
 	rfConsumer     RFConsumer
 	deviceConsumer DevicePresenceConsumer
 	chPublisher    ClickhousePublisher
+	personStorage  PersonStorage
+	minAway        time.Duration // a trip shorter than this never turns a person "away"
 
-	mu      sync.Mutex                    // two consume loops write the same maps
-	rooms   map[string]roomState          // sensorID → last RF verdict
-	online  map[string]bool               // mac → Wi-Fi online
-	written map[string]domain.DeviceState // mac → last row sent to ClickHouse
+	mu       sync.Mutex                    // consume loops and the person loop share the maps
+	rooms    map[string]roomState          // sensorID → last RF verdict
+	online   map[string]bool               // mac → Wi-Fi online
+	written  map[string]domain.DeviceState // mac → last row sent to ClickHouse
+	tracks   map[string]*deviceTrack       // mac → leave/return events
+	persons  map[int]domain.Person         // resident id → person with tracked devices
+	verdicts map[int]bool                  // resident id → last home verdict sent
 }
 
-func NewAlert(rf RFConsumer, device DevicePresenceConsumer, ch ClickhousePublisher) *Alert {
+func NewAlert(rf RFConsumer, device DevicePresenceConsumer, ch ClickhousePublisher, ps PersonStorage, minAway time.Duration) *Alert {
 	return &Alert{
 		rfConsumer:     rf,
 		deviceConsumer: device,
 		chPublisher:    ch,
+		personStorage:  ps,
+		minAway:        minAway,
 		rooms:          make(map[string]roomState),
 		online:         make(map[string]bool),
 		written:        make(map[string]domain.DeviceState),
+		tracks:         make(map[string]*deviceTrack),
+		persons:        make(map[int]domain.Person),
+		verdicts:       make(map[int]bool),
 	}
 }
 
@@ -65,6 +81,7 @@ func (a *Alert) Run(ctx context.Context) error {
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return a.rfConsumer.ConsumePresenceRF(ctx, a.handlePresenceRF) })
 	g.Go(func() error { return a.deviceConsumer.ConsumeDevicePresence(ctx, a.handleDevicePresence) })
+	g.Go(func() error { return a.runPersons(ctx) })
 	return g.Wait()
 }
 
@@ -88,13 +105,21 @@ func (a *Alert) handlePresenceRF(ctx context.Context, p *domain.PresenceRF) erro
 }
 
 func (a *Alert) handleDevicePresence(ctx context.Context, d *domain.DevicePresence) error {
-	if d.Guest { // TODO: filter by Residents instead
+	if d.Guest {
 		return nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	online := d.PresenceState == domain.PresenceOnline
+	t := a.tracks[d.MAC]
+	if t == nil {
+		t = &deviceTrack{}
+		a.tracks[d.MAC] = t
+	}
+	t.observe(d)
+
+	// dormant = Wi-Fi asleep at home, so it still counts as present
+	online := d.PresenceState == domain.PresenceOnline || d.PresenceState == domain.PresenceDormant
 	a.online[d.MAC] = online
 	if time.Since(d.ObservedAt) > replayCutoff {
 		return nil

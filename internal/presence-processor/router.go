@@ -17,23 +17,47 @@ type DeviceConsumer interface {
 	ConsumeSnapshot(ctx context.Context, handler func(ctx context.Context, presence *domain.RouterSnapshot) error) error
 }
 
+// A phone walking out the door drops from its usual -40…-50 dBm to -85…-89 for
+// a poll or three, then the router forgets it. A device whose Wi-Fi falls asleep
+// at home drops off at its usual level. Phones never went this low at home.
+const (
+	weakSignalDBm = -75
+	leftConfirm   = 40 * time.Second // ~2 router polls without the device after a weak tail
+)
+
 type deviceState struct {
 	last       domain.DevicePresence
 	lastSeenAt time.Time
+	lastDBm    int       // last non-zero signal; 0 = none yet
+	weakSince  time.Time // first poll of the current drop to ≤ weakSignalDBm; zero = signal normal
+}
+
+// observeSignal tracks the drop that precedes leaving. A device that is weak
+// from the start (a far-away board) never counts as dropping.
+func (st *deviceState) observeSignal(dbm int, at time.Time) {
+	switch {
+	case dbm == 0: // the router sent no stats this poll (also wired clients)
+		return
+	case dbm > weakSignalDBm:
+		st.weakSince = time.Time{}
+	case st.weakSince.IsZero() && st.lastDBm != 0 && st.lastDBm > weakSignalDBm:
+		st.weakSince = at
+	}
+	st.lastDBm = dbm
 }
 
 type DeviceService struct {
 	publisher    DevicePublisher
 	consumer     DeviceConsumer
-	offlineAfter time.Duration
+	dormantAfter time.Duration // silent this long at its usual signal → dormant
 	devices      map[string]*deviceState
 }
 
-func NewDeviceService(publisher DevicePublisher, consumer DeviceConsumer, offlineAfter time.Duration) *DeviceService {
+func NewDeviceService(publisher DevicePublisher, consumer DeviceConsumer, dormantAfter time.Duration) *DeviceService {
 	return &DeviceService{
 		publisher:    publisher,
 		consumer:     consumer,
-		offlineAfter: offlineAfter,
+		dormantAfter: dormantAfter,
 		devices:      make(map[string]*deviceState),
 	}
 }
@@ -51,10 +75,15 @@ func (s *DeviceService) handleSnapshot(ctx context.Context, snap *domain.RouterS
 		}
 	}
 	for mac, st := range s.devices {
-		if _, ok := seen[mac]; !ok &&
-			st.last.PresenceState == domain.PresenceOnline &&
-			now.Sub(st.lastSeenAt) >= s.offlineAfter {
-			changes = append(changes, offlineRecord(st, now))
+		if _, ok := seen[mac]; ok || st.last.PresenceState != domain.PresenceOnline {
+			continue
+		}
+		gone := now.Sub(st.lastSeenAt)
+		switch {
+		case !st.weakSince.IsZero() && gone >= leftConfirm:
+			changes = append(changes, goneRecord(st, domain.PresenceOffline, st.weakSince, now))
+		case st.weakSince.IsZero() && gone >= s.dormantAfter:
+			changes = append(changes, goneRecord(st, domain.PresenceDormant, st.lastSeenAt, now))
 		}
 	}
 
@@ -109,6 +138,7 @@ func (s *DeviceService) apply(snap *domain.RouterSnapshot, changes []domain.Devi
 			s.devices[c.MAC] = st
 		}
 		st.lastSeenAt = snap.ObservedAt
+		st.observeSignal(c.SignalDBm, snap.ObservedAt)
 	}
 	for _, r := range changes {
 		st := s.devices[r.MAC]
@@ -117,13 +147,18 @@ func (s *DeviceService) apply(snap *domain.RouterSnapshot, changes []domain.Devi
 			s.devices[r.MAC] = st
 		}
 		st.last = r
+		if r.PresenceState != domain.PresenceOnline {
+			st.weakSince = time.Time{} // the next visit starts a fresh drop
+		}
 	}
 }
 
-func offlineRecord(st *deviceState, now time.Time) domain.DevicePresence {
+// goneRecord marks a device that dropped off the router list. since is when it
+// actually left (first weak poll) or, for dormant, when it was last seen.
+func goneRecord(st *deviceState, state domain.PresenceState, since, now time.Time) domain.DevicePresence {
 	r := st.last
-	r.PresenceState = domain.PresenceOffline
-	r.ChangedAt = st.lastSeenAt
+	r.PresenceState = state
+	r.ChangedAt = since
 	r.LastSeenAt = st.lastSeenAt
 	r.ObservedAt = now
 	return r

@@ -37,7 +37,7 @@ type RouterClient struct {
 	SignalDBm   int       // 0 for linked wired clients
 	ConnectedAt time.Time // ObservedAt - onlineTime
 
-	TrafficBytes   uint64  // ttal traffic since connected, 0 for wired
+	TrafficBytes   uint64  // cumulative per MAC since router boot (survives reconnects), 0 for wired
 	UpBps, DownBps uint64  // bytes/c
 	TxMbps, RxMbps float64 // wifi-link Mbps, 0 for wired
 }

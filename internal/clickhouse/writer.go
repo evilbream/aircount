@@ -14,9 +14,11 @@ type Writer struct {
 	snapshot       *BatchWriter[domain.RouterSnapshot]
 	clients        *BatchWriter[clientRow]
 	deviceState    *BatchWriter[domain.DeviceState]
+	personState    *BatchWriter[domain.PersonState]
 	runCSI         bool
 	runSnapshot    bool
 	runDeviceState bool
+	runPersonState bool
 }
 
 func (w *Writer) PublishCSI(ctx context.Context, csi domain.CSIWindow) error {
@@ -45,12 +47,18 @@ func (w *Writer) PublishDeviceState(ctx context.Context, hs domain.DeviceState) 
 	return nil
 }
 
+func (w *Writer) PublishPersonState(ctx context.Context, ps domain.PersonState) error {
+	w.personState.Add(ps)
+	return nil
+}
+
 func NewWriter(conn driver.Conn) *Writer {
 	return &Writer{
 		csi:         NewBatchWriter(conn, csiTable),
 		snapshot:    NewBatchWriter(conn, routerStatusTable),
 		clients:     NewBatchWriter(conn, routerClientsTable),
 		deviceState: NewBatchWriter(conn, deviceStateTable),
+		personState: NewBatchWriter(conn, personStateTable),
 		runCSI:      false,
 		runSnapshot: false,
 	}
@@ -68,8 +76,12 @@ func (w *Writer) SwitchDeviceState(enable bool) {
 	w.runDeviceState = enable
 }
 
+func (w *Writer) SwitchPersonState(enable bool) {
+	w.runPersonState = enable
+}
+
 func (w *Writer) Run(ctx context.Context) error {
-	if !w.runCSI && !w.runSnapshot && !w.runDeviceState {
+	if !w.runCSI && !w.runSnapshot && !w.runDeviceState && !w.runPersonState {
 		log.Info().Msg("clickhouse writer: no writers enabled, exiting")
 		return nil
 	}
@@ -85,6 +97,9 @@ func (w *Writer) Run(ctx context.Context) error {
 
 	if w.runDeviceState {
 		g.Go(func() error { return w.deviceState.Run(ctx) })
+	}
+	if w.runPersonState {
+		g.Go(func() error { return w.personState.Run(ctx) })
 	}
 
 	return g.Wait()

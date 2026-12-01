@@ -37,7 +37,7 @@ message RouterClient {
     sint32 signal_dbm = 7;                      // RSSI at the router; 0 for wired
     google.protobuf.Timestamp connected_at = 8; // observed_at - onlineTime
 
-    uint64 traffic_bytes = 9;           // total since connected
+    uint64 traffic_bytes = 9;           // cumulative per MAC since router boot, survives reconnects
     uint64 upload_bytes_per_sec = 10;   // current speed
     uint64 download_bytes_per_sec = 11;
 
