@@ -210,6 +210,11 @@ func (c *Client) do(ctx context.Context, path string, payload []byte, login bool
 	if err := json.Unmarshal(raw, &outer); err != nil {
 		return nil, fmt.Errorf("tplink: bad response: %w", err)
 	}
+
+	if outer.Data == "" && !login {
+		return nil, ErrSessionExpired
+	}
+
 	plain, err := c.aes.decrypt(outer.Data)
 	if err != nil {
 		return nil, err
