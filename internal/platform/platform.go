@@ -23,11 +23,9 @@ func Detect() Platform {
 }
 
 func SetupLogging() {
+	zerolog.SetGlobalLevel(zerolog.DebugLevel)
 	if Detect() == Local {
-		// Log to console in development
 		log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr})
-		zerolog.SetGlobalLevel(zerolog.DebugLevel)
 		return
 	}
-	zerolog.SetGlobalLevel(zerolog.InfoLevel)
 }

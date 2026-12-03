@@ -30,3 +30,9 @@ datasources:
       maxOpenConns: 5
     secureJsonData:
       password: $POSTGRES_GRAFANA_PASSWORD
+
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki:3100

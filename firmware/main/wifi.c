@@ -56,6 +56,19 @@ void wifi_connect_blocking(void)
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wcfg));
+#if CONFIG_SOC_WIFI_SUPPORT_5G
+    // ESP32-C5: CSI on 5GHz only works on an 11n HT40 link (esp-idf#18493),
+    // so cap 5GHz at 11a/n (11ac/ax allow only 20MHz) and ask for HT40.
+    // 2.4GHz keeps its defaults.
+    wifi_protocols_t protos = {
+        .ghz_2g = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G |
+                  WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AX,
+        .ghz_5g = WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N,
+    };
+    ESP_ERROR_CHECK(esp_wifi_set_protocols(WIFI_IF_STA, &protos));
+    wifi_bandwidths_t bws = { .ghz_2g = WIFI_BW20, .ghz_5g = WIFI_BW40 };
+    ESP_ERROR_CHECK(esp_wifi_set_bandwidths(WIFI_IF_STA, &bws));
+#endif
     // Keep the radio active (no modem sleep) so CSI keeps flowing.
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     ESP_ERROR_CHECK(esp_wifi_start());

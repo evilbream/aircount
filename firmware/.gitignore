@@ -2,11 +2,14 @@
 build/
 build-esp32/
 build-kitchen/
+build-c5/
 sdkconfig
 sdkconfig.old
 sdkconfig.defaults.board2
 sdkconfig.esp32
 sdkconfig.kitchen
+sdkconfig.c5
+sdkconfig.defaults.c5
 sdkconfig.defaults.local
 managed_components/
 dependencies.lock

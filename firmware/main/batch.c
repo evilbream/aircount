@@ -25,6 +25,7 @@ static void format_mac(char out[18], const uint8_t *m)
 
 static char *build_json(const device_t *devs, size_t n,
                         const device_t *relayed, size_t n_relayed,
+                        const device_t *foreign, size_t n_foreign,
                         const csi_window_t *csi)
 {
     cJSON *root = cJSON_CreateObject();
@@ -66,10 +67,30 @@ static char *build_json(const device_t *devs, size_t n,
         cJSON_AddItemToArray(rel, d);
     }
 
+    // Clients of other routers on our channel. rssi only when the client
+    // itself transmitted; otherwise we heard just its AP.
+    cJSON *fgn = cJSON_AddArrayToObject(root, "foreign");
+    for (size_t i = 0; i < n_foreign; i++) {
+        char mac[18], ap[18];
+        format_mac(mac, foreign[i].mac);
+        format_mac(ap, foreign[i].ap);
+        cJSON *d = cJSON_CreateObject();
+        cJSON_AddStringToObject(d, "mac", mac);
+        cJSON_AddStringToObject(d, "ap", ap);
+        cJSON_AddNumberToObject(d, "frames", foreign[i].frames);
+        cJSON_AddBoolToObject(d, "random", foreign[i].random_mac);
+        if (foreign[i].rssi != DEVICE_RSSI_NONE) {
+            cJSON_AddNumberToObject(d, "rssi", foreign[i].rssi);
+        }
+        cJSON_AddItemToArray(fgn, d);
+    }
+
     cJSON *c = cJSON_AddObjectToObject(root, "csi");
     cJSON_AddNumberToObject(c, "packets", csi->packets);
     cJSON_AddNumberToObject(c, "motion_score", csi->motion_score);
     cJSON_AddNumberToObject(c, "subcarriers", csi->subcarriers);
+    cJSON_AddNumberToObject(c, "stale", csi->stale);
+    cJSON_AddNumberToObject(c, "rearms", csi->rearms);
 
     char *out = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -80,21 +101,24 @@ static void batch_task(void *arg)
 {
     device_t *devs    = calloc(CFG_MAX_DEVICES, sizeof(device_t));
     device_t *relayed = calloc(CFG_MAX_DEVICES, sizeof(device_t));
-    assert(devs && relayed);
+    device_t *foreign = calloc(CFG_MAX_DEVICES, sizeof(device_t));
+    assert(devs && relayed && foreign);
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(CFG_WINDOW_MS));
 
-        size_t n, n_relayed;
-        sniffer_collect(devs, &n, relayed, &n_relayed);
+        size_t n, n_relayed, n_foreign;
+        sniffer_collect(devs, &n, relayed, &n_relayed, foreign, &n_foreign);
         csi_window_t csi;
         csi_collect(&csi);
 
-        char *body = build_json(devs, n, relayed, n_relayed, &csi);
+        char *body = build_json(devs, n, relayed, n_relayed,
+                                foreign, n_foreign, &csi);
         if (!body) continue;
         int msg_id = mqtt_publish_batch(body);
-        ESP_LOGI(TAG, "window: %u devices, %u relayed, %u csi pkts, motion=%.3f (mqtt id %d)",
-                 (unsigned)n, (unsigned)n_relayed, (unsigned)csi.packets,
+        ESP_LOGI(TAG, "window: %u devices, %u relayed, %u foreign, %u csi pkts, motion=%.3f (mqtt id %d)",
+                 (unsigned)n, (unsigned)n_relayed, (unsigned)n_foreign,
+                 (unsigned)csi.packets,
                  csi.motion_score, msg_id);
         cJSON_free(body);
     }

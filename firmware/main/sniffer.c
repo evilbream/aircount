@@ -26,6 +26,7 @@ static const char *TAG = "sniffer";
 //
 // QoS data frames add fields after byte 24, so these offsets hold for
 // them too.
+#define ADDR1_OFFSET 4
 #define ADDR2_OFFSET 10
 #define ADDR3_OFFSET 16
 #define HDR_LEN      24
@@ -55,6 +56,7 @@ typedef struct {
 
 static table_t s_devices;   // radios heard directly
 static table_t s_relayed;   // sources of frames our AP forwarded
+static table_t s_foreign;   // clients of other routers
 static uint8_t s_bssid[6];  // AP we are associated with
 static uint8_t s_own_mac[6];
 static SemaphoreHandle_t s_lock;
@@ -64,13 +66,15 @@ static bool is_group(const uint8_t *mac) { return mac[0] & 0x01; }
 // Routers (this TP-Link included) derive all their MACs — the BSSID of
 // every band and SSID, LAN, WAN — from one base address. They differ in
 // the last byte and sometimes in the first, so equal bytes 1..4 mean
-// "the router itself". Without this, the router's LAN MAC (the source
+// "the same router". Without this, the router's LAN MAC (the source
 // of ping replies to every sensor and of its ARP requests) would top
 // the relayed list.
-static bool is_our_router(const uint8_t *mac)
+static bool same_router(const uint8_t *a, const uint8_t *b)
 {
-    return memcmp(mac + 1, s_bssid + 1, 4) == 0;
+    return memcmp(a + 1, b + 1, 4) == 0;
 }
+
+static bool is_our_router(const uint8_t *mac) { return same_router(mac, s_bssid); }
 
 // FNV-1a over the probe request's information elements: their order,
 // IDs and contents (supported rates, HT/VHT/HE capabilities, extended
@@ -102,8 +106,9 @@ static uint32_t probe_fingerprint(const uint8_t *frame, int len)
     return h ? h : 1;  // 0 means "no fingerprint"
 }
 
-static void table_add(table_t *t, const uint8_t *mac,
-                      int8_t rssi, uint8_t channel, uint32_t fp)
+// `ap` is NULL except for the foreign table.
+static void table_add(table_t *t, const uint8_t *mac, int8_t rssi,
+                      uint8_t channel, uint32_t fp, const uint8_t *ap)
 {
     for (size_t i = 0; i < t->count; i++) {
         device_t *d = &t->entries[i];
@@ -112,6 +117,7 @@ static void table_add(table_t *t, const uint8_t *mac,
             if (rssi > d->rssi) d->rssi = rssi;
             d->channel = channel;
             if (fp) d->fp = fp;
+            if (ap) memcpy(d->ap, ap, 6);
             return;
         }
     }
@@ -124,6 +130,8 @@ static void table_add(table_t *t, const uint8_t *mac,
     d->frames     = 1;
     d->random_mac = (mac[0] & 0x02) != 0;  // locally administered
     d->fp         = fp;
+    if (ap) memcpy(d->ap, ap, 6);
+    else    memset(d->ap, 0, 6);
 }
 
 static void on_packet(void *buf, wifi_promiscuous_pkt_type_t type)
@@ -134,6 +142,17 @@ static void on_packet(void *buf, wifi_promiscuous_pkt_type_t type)
     if (pkt->rx_ctrl.sig_len < HDR_LEN) return;
 
     const uint8_t *hdr = pkt->payload;
+
+    // ESP32-C5 sometimes hands data frames over as WIFI_PKT_MGMT, which
+    // put APs into `devices` and starved `relayed`. The frame control
+    // field is authoritative.
+    switch ((hdr[0] >> 2) & 0x3) {
+    case 0:  type = WIFI_PKT_MGMT; break;
+    case 2:  type = WIFI_PKT_DATA; break;
+    default: return;
+    }
+
+    const uint8_t *a1  = hdr + ADDR1_OFFSET;
     const uint8_t *a2  = hdr + ADDR2_OFFSET;
     const uint8_t *a3  = hdr + ADDR3_OFFSET;
 
@@ -141,6 +160,8 @@ static void on_packet(void *buf, wifi_promiscuous_pkt_type_t type)
 
     table_t       *table = NULL;
     const uint8_t *mac   = NULL;
+    const uint8_t *ap    = NULL;   // foreign only
+    int8_t         rssi  = pkt->rx_ctrl.rssi;
     uint32_t       fp    = 0;
 
     if (type == WIFI_PKT_MGMT) {
@@ -149,15 +170,31 @@ static void on_packet(void *buf, wifi_promiscuous_pkt_type_t type)
         // A phone's probe request carries a wildcard (ff:ff:…) or some
         // AP's BSSID in addr3, never its own MAC, so it still passes.
         if (memcmp(a2, a3, 6) != 0) {
-            table = &s_devices;
-            mac   = a2;
+            mac = a2;
             if ((hdr[0] & 0xfc) == FC0_PROBE_REQ) {
+                // Scanning, not attached to anyone: always a device.
+                table = &s_devices;
                 fp = probe_fingerprint(hdr, pkt->rx_ctrl.sig_len - FCS_LEN);
+            } else if (!is_group(a3) && !is_our_router(a3)) {
+                // Auth / assoc / action to another router's BSSID.
+                table = &s_foreign;
+                ap    = a3;
+            } else {
+                table = &s_devices;
             }
         }
     } else {
         switch (hdr[1] & (FC_TO_DS | FC_FROM_DS)) {
-        case FC_TO_DS:  // station → AP: addr2 is the station
+        case FC_TO_DS:  // station → AP: addr1 is the AP, addr2 the station
+            mac = a2;
+            if (is_our_router(a1)) {
+                table = &s_devices;
+            } else {
+                table = &s_foreign;
+                ap    = a1;
+            }
+            break;
+
         case 0:         // station ↔ station (IBSS, TDLS)
             table = &s_devices;
             mac   = a2;
@@ -167,12 +204,24 @@ static void on_packet(void *buf, wifi_promiscuous_pkt_type_t type)
             // AP → its stations: addr2 is the AP, so it is not a device.
             // addr3 is whoever originally sent the frame: a 5 GHz client
             // or wired host when our router bridges its broadcast here.
-            // Neighbours' APs are skipped: their hosts are not ours.
-            if (memcmp(a2, s_bssid, 6) == 0 &&
-                memcmp(a3, s_own_mac, 6) != 0 &&  // our own broadcast echoed
-                !is_our_router(a3)) {
-                table = &s_relayed;
-                mac   = a3;
+            if (memcmp(a2, s_bssid, 6) == 0) {
+                if (memcmp(a3, s_own_mac, 6) != 0 &&  // our own broadcast echoed
+                    !is_our_router(a3)) {
+                    table = &s_relayed;
+                    mac   = a3;
+                }
+            } else if (!is_our_router(a2)) {
+                // Another router talking to its client: addr1 when it is
+                // unicast, addr3 when the AP repeats the client's
+                // broadcast. The AP's own LAN/WAN MACs are skipped. The
+                // radio signal is the AP's, not the client's.
+                const uint8_t *c = is_group(a1) ? a3 : a1;
+                if (!same_router(c, a2)) {
+                    table = &s_foreign;
+                    mac   = c;
+                    ap    = a2;
+                    rssi  = DEVICE_RSSI_NONE;
+                }
             }
             break;
 
@@ -182,7 +231,7 @@ static void on_packet(void *buf, wifi_promiscuous_pkt_type_t type)
     }
 
     if (table && !is_group(mac)) {
-        table_add(table, mac, pkt->rx_ctrl.rssi, pkt->rx_ctrl.channel, fp);
+        table_add(table, mac, rssi, pkt->rx_ctrl.channel, fp, ap);
     }
 
     xSemaphoreGive(s_lock);
@@ -204,7 +253,8 @@ void sniffer_start(void)
 {
     s_devices.entries = calloc(CFG_MAX_DEVICES, sizeof(device_t));
     s_relayed.entries = calloc(CFG_MAX_DEVICES, sizeof(device_t));
-    assert(s_devices.entries && s_relayed.entries);
+    s_foreign.entries = calloc(CFG_MAX_DEVICES, sizeof(device_t));
+    assert(s_devices.entries && s_relayed.entries && s_foreign.entries);
     s_lock = xSemaphoreCreateMutex();
     assert(s_lock);
 
@@ -238,10 +288,12 @@ static size_t drain(table_t *t, device_t *out)
 }
 
 void sniffer_collect(device_t *devices, size_t *n_devices,
-                     device_t *relayed, size_t *n_relayed)
+                     device_t *relayed, size_t *n_relayed,
+                     device_t *foreign, size_t *n_foreign)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *n_devices = drain(&s_devices, devices);
     *n_relayed = drain(&s_relayed, relayed);
+    *n_foreign = drain(&s_foreign, foreign);
     xSemaphoreGive(s_lock);
 }

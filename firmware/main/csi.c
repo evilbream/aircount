@@ -25,6 +25,7 @@ static struct {
     double   sqsum[MAX_SUBC];  // Σ normalized amplitude^2
     uint32_t cnt[MAX_SUBC];    // samples per subcarrier
     uint32_t packets;          // CSI frames accepted this window
+    uint32_t stale;            // frozen frames dropped this window (C5)
     int      last_n;           // subcarriers in the last frame (info)
 } s_acc;
 
@@ -39,10 +40,45 @@ static bool    s_filter_ap;
 // Scratch, only touched inside the (serialized) CSI callback.
 static double s_amp[MAX_SUBC];
 
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+// Frozen-buffer detection (see on_csi). ~50 repeats is ~0.5-1 s of the
+// gateway ping replies, far beyond any chance repeat of real CSI.
+#define CSI_STALE_REARM 50
+static uint32_t      s_last_hash;   // callback only
+static uint32_t      s_stale_run;   // callback only
+static volatile bool s_rearm;       // set by the callback, served by csi_collect
+#endif
+static uint32_t      s_rearms;      // since boot; csi_collect only
+
+static wifi_csi_config_t s_cfg;     // kept for re-arming
+
 static void on_csi(void *ctx, wifi_csi_info_t *info)
 {
     if (!info || !info->buf || info->len < 2) return;
     if (s_filter_ap && memcmp(info->mac, s_ap_bssid, 6) != 0) return;
+
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    // ESP32-C5 flags frames whose channel estimate is stale; their buffer
+    // repeats old data and would flatten the variance to ~0.
+    if (!info->rx_ctrl.rx_channel_estimate_info_vld) return;
+
+    // On 5GHz the C5's CSI buffer also freezes while still flagged valid:
+    // every later frame carries byte-identical data (esp-idf#18493; seen
+    // at random from 3s to ~5min of uptime, never recovering on its own).
+    // Real CSI never repeats exactly, so a repeat is stale: drop it, and
+    // after a run of them ask csi_collect to re-arm capture.
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < info->len; i++) h = (h ^ (uint8_t)info->buf[i]) * 16777619u;
+    if (h == s_last_hash) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_acc.stale++;
+        xSemaphoreGive(s_lock);
+        if (++s_stale_run >= CSI_STALE_REARM) s_rearm = true;
+        return;
+    }
+    s_last_hash = h;
+    s_stale_run = 0;
+#endif
 
     const int8_t *buf = info->buf;   // interleaved [imag, real] per subcarrier
     int n = info->len / 2;
@@ -130,7 +166,22 @@ void csi_start(void)
         ESP_LOGW(TAG, "no AP info, CSI source filter disabled");
     }
 
-    wifi_csi_config_t cfg = {
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    // Wi-Fi 6 chips (ESP32-C5) use a different CSI config type. On 5GHz
+    // the C5's L-LTF buffer freezes (esp-idf#18493), so wifi.c links at
+    // 11n HT40 and we take the HT-LTF of HT40 frames only (the router's
+    // ping replies). Legacy frames (beacons) stay off: their 53
+    // subcarriers would land in the same slots as HT40's 117.
+    s_cfg = (wifi_csi_config_t){
+        .enable                 = 1,
+        .acquire_csi_legacy     = 0,
+        .acquire_csi_force_lltf = 0,
+        .acquire_csi_ht20       = 0,
+        .acquire_csi_ht40       = 1,
+        .lltf_bit_mode          = 1,   // 8-bit I/Q: on_csi parses int8 pairs
+    };
+#else
+    s_cfg = (wifi_csi_config_t){
         .lltf_en           = true,
         .htltf_en          = true,
         .stbc_htltf2_en    = true,
@@ -139,7 +190,8 @@ void csi_start(void)
         .manu_scale        = false,
         .shift             = 0,
     };
-    ESP_ERROR_CHECK(esp_wifi_set_csi_config(&cfg));
+#endif
+    ESP_ERROR_CHECK(esp_wifi_set_csi_config(&s_cfg));
     ESP_ERROR_CHECK(esp_wifi_set_csi_rx_cb(&on_csi, NULL));
     ESP_ERROR_CHECK(esp_wifi_set_csi(true));
 
@@ -151,6 +203,7 @@ void csi_collect(csi_window_t *out)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     out->packets     = s_acc.packets;
+    out->stale       = s_acc.stale;
     out->subcarriers = s_acc.last_n;
 
     // motion_score = average of per-subcarrier variance over the window.
@@ -169,5 +222,20 @@ void csi_collect(csi_window_t *out)
     memset(s_acc.sqsum, 0, sizeof(s_acc.sqsum));
     memset(s_acc.cnt,   0, sizeof(s_acc.cnt));
     s_acc.packets = 0;
+    s_acc.stale   = 0;
     xSemaphoreGive(s_lock);
+
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    // Outside s_lock: the Wi-Fi task may be waiting on it in on_csi.
+    if (s_rearm) {
+        s_rearm = false;
+        s_rearms++;
+        ESP_LOGW(TAG, "CSI buffer frozen, re-arming capture (#%lu)",
+                 (unsigned long)s_rearms);
+        esp_wifi_set_csi(false);
+        esp_wifi_set_csi_config(&s_cfg);
+        esp_wifi_set_csi(true);
+    }
+#endif
+    out->rearms = s_rearms;
 }
